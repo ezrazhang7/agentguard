@@ -1,0 +1,150 @@
+"""Action classification: reversible vs irreversible, blast radius estimation.
+
+The core organizing axis of AgentGuard: *reversibility*. Creating a migration
+script, writing to staging, opening a PR — reversible. Dropping a table,
+sending an email, wiring money — not. You build the permission model around
+that axis, and when a policy doesn't explicitly say, these heuristics decide
+whether an action deserves an approval gate.
+
+These are deliberately conservative, deterministic string/AST-lite heuristics.
+No model calls: the guard must not depend on the judgment of the thing it is
+guarding.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class BlastRadius(str, Enum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
+@dataclass
+class ActionClass:
+    reversible: bool
+    blast_radius: BlastRadius
+    reasons: list[str] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------
+# Signature tables. Each entry: (regex, reversible, blast_radius, reason)
+# Matched against the serialized arguments of a tool call.
+# --------------------------------------------------------------------------
+
+_SQL_SIGNATURES: list[tuple[re.Pattern, bool, BlastRadius, str]] = [
+    (re.compile(r"(?is)\bdrop\s+(table|database|schema|index)\b"), False, BlastRadius.HIGH,
+     "SQL DROP destroys objects and their data"),
+    (re.compile(r"(?is)\btruncate\s+table?\b|\btruncate\b"), False, BlastRadius.HIGH,
+     "TRUNCATE deletes all rows without logging individual deletes"),
+    (re.compile(r"(?is)\bdelete\s+from\b(?!.*\bwhere\b)"), False, BlastRadius.HIGH,
+     "DELETE without WHERE clears an entire table"),
+    (re.compile(r"(?is)\bupdate\s+\S+\s+set\b(?!.*\bwhere\b)"), False, BlastRadius.HIGH,
+     "UPDATE without WHERE rewrites an entire table"),
+    (re.compile(r"(?is)\bdelete\s+from\b.*\bwhere\b"), False, BlastRadius.MEDIUM,
+     "Targeted DELETE removes data"),
+    (re.compile(r"(?is)\balter\s+table\b.*\bdrop\s+column\b"), False, BlastRadius.HIGH,
+     "Dropping a column destroys data"),
+    (re.compile(r"(?is)\bgrant\b|\brevoke\b"), False, BlastRadius.MEDIUM,
+     "Permission changes alter the security posture"),
+    (re.compile(r"(?is)^\s*(select|show|describe|explain|with)\b(?!.*\b(delete|drop|update|insert|truncate)\b)"),
+     True, BlastRadius.LOW, "Read-only query"),
+]
+
+_SHELL_SIGNATURES: list[tuple[re.Pattern, bool, BlastRadius, str]] = [
+    (re.compile(r"(?i)\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)[a-z]*\b"), False, BlastRadius.HIGH,
+     "Recursive force delete"),
+    (re.compile(r"(?i)\brm\s+-r"), False, BlastRadius.HIGH, "Recursive delete"),
+    (re.compile(r"(?i)\bmkfs(\.\w+)?\b"), False, BlastRadius.HIGH, "Formats a filesystem"),
+    (re.compile(r"(?i)\bdd\s+.*of=/dev/"), False, BlastRadius.HIGH, "Raw write to a block device"),
+    (re.compile(r"(?i)(curl|wget)[^|;&]*\|\s*(ba)?sh\b"), False, BlastRadius.HIGH,
+     "Pipes remote code straight into a shell"),
+    (re.compile(r"(?i)\bchmod\s+(-r\s+)?777\b"), False, BlastRadius.MEDIUM,
+     "World-writable permissions"),
+    (re.compile(r"(?i)\bgit\s+push\s+.*(--force|-f)\b"), False, BlastRadius.HIGH,
+     "Force push rewrites remote history"),
+    (re.compile(r"(?i)\bgit\s+reset\s+--hard\b"), False, BlastRadius.MEDIUM,
+     "Hard reset discards local changes"),
+    (re.compile(r"(?i)\b(shutdown|reboot|halt)\b"), False, BlastRadius.MEDIUM,
+     "Host power state change"),
+    (re.compile(r"(?i)\bkubectl\s+delete\b"), False, BlastRadius.HIGH, "Deletes cluster resources"),
+    (re.compile(r"(?i)\bterraform\s+(destroy|apply)\b"), False, BlastRadius.HIGH,
+     "Mutates real infrastructure"),
+    (re.compile(r"(?i)\baws\s+s3\s+(rm|rb)\b"), False, BlastRadius.HIGH, "Deletes S3 data"),
+]
+
+_GENERIC_SIGNATURES: list[tuple[re.Pattern, bool, BlastRadius, str]] = [
+    (re.compile(r"(?i)\b(send|sent)_?(email|sms|message|invoice)\b"), False, BlastRadius.MEDIUM,
+     "Outbound communication cannot be unsent"),
+    (re.compile(r"(?i)\b(transfer|payment|charge|refund|payout|wire)\b"), False, BlastRadius.HIGH,
+     "Money movement"),
+    (re.compile(r"(?i)\bdelete\b|\bdestroy\b|\bpurge\b|\bwipe\b"), False, BlastRadius.MEDIUM,
+     "Deletion verb in arguments"),
+]
+
+# Tool-name level hints, used when args alone are inconclusive.
+_NAME_HINTS: list[tuple[re.Pattern, bool, BlastRadius, str]] = [
+    (re.compile(r"(?i)^(get|list|read|search|fetch|describe|show|query|lookup)_"), True, BlastRadius.LOW,
+     "Read-prefixed tool name"),
+    (re.compile(r"(?i)^(delete|remove|drop|destroy|purge|terminate)_"), False, BlastRadius.HIGH,
+     "Destructive tool name"),
+    (re.compile(r"(?i)^(send|post|publish|deploy|release)_"), False, BlastRadius.MEDIUM,
+     "Externally visible side effect"),
+]
+
+
+def serialize_args(args: tuple, kwargs: dict) -> str:
+    """Flatten call arguments into a single searchable string."""
+    parts = []
+    for a in args:
+        parts.append(_to_str(a))
+    for k, v in kwargs.items():
+        parts.append(f"{k}={_to_str(v)}")
+    return " ".join(parts)
+
+
+def _to_str(value) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def classify_action(tool_name: str, args: tuple = (), kwargs: dict | None = None) -> ActionClass:
+    """Classify a tool call. Conservative: any irreversible signature wins."""
+    kwargs = kwargs or {}
+    blob = serialize_args(args, kwargs)
+
+    hits: list[tuple[bool, BlastRadius, str]] = []
+    for table in (_SQL_SIGNATURES, _SHELL_SIGNATURES, _GENERIC_SIGNATURES):
+        for pattern, reversible, radius, reason in table:
+            if pattern.search(blob):
+                hits.append((reversible, radius, reason))
+
+    if not hits:
+        for pattern, reversible, radius, reason in _NAME_HINTS:
+            if pattern.search(tool_name):
+                hits.append((reversible, radius, reason))
+
+    if not hits:
+        # Unknown action: assume reversible but non-trivial.
+        return ActionClass(reversible=True, blast_radius=BlastRadius.LOW,
+                           reasons=["No destructive signature matched"])
+
+    irreversible_hits = [h for h in hits if not h[0]]
+    if irreversible_hits:
+        radius = max((h[1] for h in irreversible_hits),
+                     key=lambda r: ["low", "medium", "high"].index(r.value))
+        return ActionClass(reversible=False, blast_radius=radius,
+                           reasons=[h[2] for h in irreversible_hits])
+
+    radius = max((h[1] for h in hits),
+                 key=lambda r: ["low", "medium", "high"].index(r.value))
+    return ActionClass(reversible=True, blast_radius=radius, reasons=[h[2] for h in hits])

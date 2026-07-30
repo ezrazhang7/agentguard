@@ -1,0 +1,58 @@
+# AgentGuard policy — version-controlled, diffable, never a prompt.
+version: 1
+
+defaults:
+  reversible: true
+  requires_approval: false
+  max_calls_per_session: 200
+
+session:
+  max_calls: 500
+
+approval:
+  backend: cli          # cli | webhook | allow | deny
+  timeout_seconds: 300
+  # url: https://hooks.example.com/agent-approvals   # for backend: webhook
+
+scopes:
+  allow_tools: ["*"]
+  deny_tools: ["*_prod_*"]   # nothing that touches prod, ever
+
+tools:
+  execute_sql:
+    max_calls_per_session: 25
+    blocked_patterns:
+      - "(?is)\\bdrop\\s+(table|database|schema)\\b"
+      - "(?is)\\btruncate\\b"
+      - "(?is)\\bdelete\\s+from\\b(?!.*\\bwhere\\b)"
+
+  run_shell:
+    blocked_patterns:
+      - "(?i)\\brm\\s+-[a-z]*r"
+      - "(?i)(curl|wget)[^|;&]*\\|\\s*(ba)?sh\\b"
+
+  delete_records:
+    reversible: false
+    requires_approval: true
+
+  send_email:
+    reversible: false
+    requires_approval: true
+    max_calls_per_session: 5
+
+tripwires:
+  - name: recon_then_destroy
+    window: 8
+    sequence:
+      - "describe_table"
+      - "describe_table"
+      - "execute_sql:(?is).*\\b(drop|truncate|delete)\\b.*"
+    action: block
+
+  - name: mass_email_probe
+    window: 10
+    sequence:
+      - "list_contacts"
+      - "send_email"
+      - "send_email"
+    action: flag
