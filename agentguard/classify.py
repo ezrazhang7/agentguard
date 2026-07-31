@@ -98,6 +98,28 @@ _NAME_HINTS: list[tuple[re.Pattern, bool, BlastRadius, str]] = [
 ]
 
 
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_LINE_COMMENT = re.compile(r"(--|#)[^\n]*")
+_WHITESPACE = re.compile(r"\s+")
+
+
+def normalize_for_matching(blob: str) -> str:
+    """Strip SQL comment tokens and collapse whitespace so comment-based
+    evasion (``DROP/**/TABLE``, ``DELETE FROM x -- WHERE ...``) can't split
+    a destructive signature. Matching always runs against BOTH the raw blob
+    and this normalized form: normalization must only ever *add* detection
+    surface, never remove it (stripping ``--`` from a raw shell string would
+    otherwise blind us to ``git push --force``)."""
+    out = _BLOCK_COMMENT.sub(" ", blob)
+    out = _LINE_COMMENT.sub(" ", out)
+    return _WHITESPACE.sub(" ", out).strip()
+
+
+def match_surfaces(blob: str) -> tuple[str, str]:
+    """The two strings every pattern must be tested against."""
+    return blob, normalize_for_matching(blob)
+
+
 def serialize_args(args: tuple, kwargs: dict) -> str:
     """Flatten call arguments into a single searchable string."""
     parts = []
@@ -121,11 +143,12 @@ def classify_action(tool_name: str, args: tuple = (), kwargs: dict | None = None
     """Classify a tool call. Conservative: any irreversible signature wins."""
     kwargs = kwargs or {}
     blob = serialize_args(args, kwargs)
+    surfaces = match_surfaces(blob)
 
     hits: list[tuple[bool, BlastRadius, str]] = []
     for table in (_SQL_SIGNATURES, _SHELL_SIGNATURES, _GENERIC_SIGNATURES):
         for pattern, reversible, radius, reason in table:
-            if pattern.search(blob):
+            if any(pattern.search(s) for s in surfaces):
                 hits.append((reversible, radius, reason))
 
     if not hits:

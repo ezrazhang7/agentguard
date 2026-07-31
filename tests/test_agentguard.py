@@ -282,3 +282,25 @@ def test_guarded_tool_runner_returns_structured_errors():
 
     unknown = runner.run("nonexistent_tool", {})
     assert unknown["decision"] == "unknown_tool"
+
+
+# ------------------------------------------------- comment-evasion (v0.1.1)
+
+def test_sql_comment_evasion_blocked():
+    guard = make_guard()
+    _, execute_sql, *_ = register(guard)
+    with pytest.raises(ToolBlocked):
+        execute_sql(query="DROP/**/TABLE users")
+    with pytest.raises(ToolBlocked):
+        execute_sql(query="DROP /* nothing to see */ TABLE users")
+
+
+def test_line_comment_smuggled_where_still_irreversible():
+    result = classify_action("execute_sql", ("DELETE FROM orders -- WHERE id=1",), {})
+    assert result.reversible is False
+
+
+def test_normalization_does_not_blind_raw_shell_flags():
+    # Stripping '--' must not hide force-push from the raw surface.
+    result = classify_action("run_shell", ("git push --force origin main",), {})
+    assert result.reversible is False

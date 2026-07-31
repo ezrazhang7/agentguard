@@ -21,7 +21,7 @@ from typing import Callable
 
 from .approval import ApprovalBackend, ApprovalRequest, backend_from_config
 from .audit import AuditLog, AuditRecord
-from .classify import ActionClass, classify_action, serialize_args
+from .classify import ActionClass, classify_action, match_surfaces, serialize_args
 from .exceptions import (
     ApprovalDenied,
     RateLimitExceeded,
@@ -129,9 +129,10 @@ class Guard:
                     tool=tool_name,
                 )
 
-        # 3. hard blocks
+        # 3. hard blocks (raw + comment-normalized surfaces; see classify.py)
+        surfaces = match_surfaces(preview)
         for pattern in rule._compiled_blocked:
-            if pattern.search(preview):
+            if any(pattern.search(s) for s in surfaces):
                 self._log(tool_name, preview, "blocked",
                           f"Matched blocked pattern: {pattern.pattern}")
                 raise ToolBlocked(

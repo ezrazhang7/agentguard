@@ -60,6 +60,20 @@ tripwires:
     action: block     # fires before the final call executes
 ```
 
+## Proving it works
+
+"The model already has safety training" is not the threat model. Model safeguards protect against malicious *users*; AgentGuard protects against **prompt injection** (an aligned model executing instructions from poisoned data because it thinks it's helping), **honest mistakes** (agents confidently running the wrong destructive command), and the gap between **probabilistic refusal and deterministic guarantees** (at 100k tool calls/day, 99.9% is a hundred failures — and auditors don't accept "the model is usually nice" as a control).
+
+So the proof is adversarial and empirical: `evals/` replays attack traces (direct destructive calls, case/whitespace/SQL-comment evasion, injection-induced recon-then-destroy sequences, scope violations, budget burns) and benign traces (normal analytics, targeted updates, safe shell work) through a real unattended guard.
+
+```
+python evals/run_evals.py
+catch rate:          17/17  (100.0%)
+false positive rate: 0/12   (0.0%)
+```
+
+False positives are measured because they're the real product risk — a guard that blocks legitimate work gets ripped out. The eval runs in CI with a nonzero exit on any miss, so no release ships with a known bypass. It has already earned its keep: it caught a `DROP/**/TABLE` comment-splitting bypass in v0.1.0 before release, which is why matching now runs against both raw and comment-normalized argument surfaces.
+
 ## Quickstart
 
 ```bash

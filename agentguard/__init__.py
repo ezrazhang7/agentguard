@@ -27,7 +27,7 @@ from .exceptions import (
 from .guard import Guard
 from .policy import Policy, ToolRule, Tripwire
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "Guard",
