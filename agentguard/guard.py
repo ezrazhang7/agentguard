@@ -16,6 +16,7 @@ The model never negotiates any of this. It's config, not prompt.
 from __future__ import annotations
 
 import functools
+import threading
 import time
 from typing import Callable
 
@@ -24,6 +25,7 @@ from .audit import AuditLog, AuditRecord
 from .classify import ActionClass, classify_action, match_surfaces, serialize_args
 from .exceptions import (
     ApprovalDenied,
+    ApprovalTimeout,
     RateLimitExceeded,
     ScopeViolation,
     ToolBlocked,
@@ -187,7 +189,13 @@ class Guard:
                 "Policy requires approval" if rule.requires_approval
                 else "; ".join(classification.reasons) or "Classified irreversible"
             )
-            approved = self._request_approval(tool_name, preview, classification, reason)
+            try:
+                approved = self._request_approval(
+                    tool_name, preview, classification, reason)
+            except ApprovalTimeout as e:
+                self._log(tool_name, preview, "approval_timeout", str(e),
+                          classification=classification)
+                raise
             if not approved:
                 self._log(tool_name, preview, "approval_denied", reason,
                           classification=classification)
@@ -237,16 +245,49 @@ class Guard:
 
     def _request_approval(self, tool_name: str, preview: str,
                           classification: ActionClass, reason: str) -> bool:
+        """Ask the approval backend, bounded by the policy timeout.
+
+        The backend runs in a worker thread so a hung CLI prompt, a wedged
+        webhook, or a slow custom callback cannot block the agent forever.
+        On expiry we raise :class:`ApprovalTimeout`, which the caller treats
+        as a fail-closed stop distinct from an explicit denial. A backend that
+        raises is also fail-closed (returns False -> denied).
+        """
         req = ApprovalRequest(
             tool=tool_name,
             args_preview=preview,
             classification=classification,
             reason=reason,
         )
-        try:
-            return self.approval_backend.request(req)
-        except Exception:
-            return False  # fail closed
+
+        timeout = self.policy.approval.timeout_seconds
+
+        def _ask() -> bool:
+            try:
+                return bool(self.approval_backend.request(req))
+            except Exception:
+                return False  # backend error -> deny (fail closed)
+
+        # No timeout configured: run inline (preserves the simple path).
+        if not timeout or timeout <= 0:
+            return _ask()
+
+        result: dict[str, bool] = {}
+
+        def _worker() -> None:
+            result["approved"] = _ask()
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        thread.join(timeout)
+        if thread.is_alive():
+            # The backend never answered. The worker is a daemon and will not
+            # keep the process alive; we abandon it and fail closed.
+            raise ApprovalTimeout(
+                f"Approval for {tool_name!r} timed out after {timeout}s",
+                tool=tool_name,
+            )
+        return result.get("approved", False)
 
     def _log(self, tool: str, preview: str, decision: str, reason: str,
              classification: ActionClass | None = None,
