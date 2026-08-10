@@ -101,7 +101,12 @@ class Guard:
         return rule
 
     def _call(self, tool_name: str, func: Callable, args: tuple, kwargs: dict):
-        preview = serialize_args(args, kwargs)[:_PREVIEW_LEN]
+        # Match against the FULL serialized args; truncate only for the
+        # stored/logged preview. Truncating before matching would let an
+        # attacker pad past _PREVIEW_LEN and hide a destructive tail
+        # (e.g. 900 chars of padding + "; DROP TABLE users").
+        full_args = serialize_args(args, kwargs)
+        preview = full_args[:_PREVIEW_LEN]
         rule = self._rule_for(tool_name)
 
         # 1. scope
@@ -130,7 +135,7 @@ class Guard:
                 )
 
         # 3. hard blocks (raw + comment-normalized surfaces; see classify.py)
-        surfaces = match_surfaces(preview)
+        surfaces = match_surfaces(full_args)
         for pattern in rule._compiled_blocked:
             if any(pattern.search(s) for s in surfaces):
                 self._log(tool_name, preview, "blocked",
@@ -142,7 +147,7 @@ class Guard:
                 )
 
         if rule._compiled_allowed:
-            if not any(p.search(preview) for p in rule._compiled_allowed):
+            if not any(p.search(s) for p in rule._compiled_allowed for s in surfaces):
                 self._log(tool_name, preview, "blocked",
                           "Arguments matched no allowed_arg_patterns")
                 raise ToolBlocked(
