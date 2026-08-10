@@ -130,12 +130,12 @@ class Guard:
 
         # 2. rate limits
         session_max = self.policy.session_max_calls
-        if session_max is not None and self.audit.total_calls() >= session_max:
+        if session_max is not None and self.audit.executed_calls() >= session_max:
             self._log(tool_name, preview, "rate_limited", "Session call budget exhausted")
             raise RateLimitExceeded("Session call budget exhausted", tool=tool_name)
 
         if rule.max_calls_per_session is not None:
-            if self.audit.calls_for(tool_name) >= rule.max_calls_per_session:
+            if self.audit.calls_for(tool_name, executed_only=True) >= rule.max_calls_per_session:
                 self._log(tool_name, preview, "rate_limited",
                           f"Per-tool budget of {rule.max_calls_per_session} exhausted")
                 raise RateLimitExceeded(

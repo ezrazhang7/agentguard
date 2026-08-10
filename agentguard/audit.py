@@ -17,6 +17,21 @@ from pathlib import Path
 
 from .policy import Tripwire
 
+#: Decisions that represent the final outcome of a call attempt. "flagged" is
+#: informational — a tripwire in flag mode writes it *in addition to* the
+#: call's terminal record, so counting raw records double-counts flagged calls
+#: (inflating budgets) and lets one flagged call satisfy two tripwire steps.
+TERMINAL_DECISIONS = frozenset({
+    "allowed", "blocked", "scope_violation", "rate_limited",
+    "approval_denied", "approval_timeout", "error",
+})
+
+#: Decisions where the wrapped tool actually ran ("error" means it ran and
+#: raised). Budgets count these: a blocked or denied *attempt* never executed,
+#: so it should not eat the budget for legitimate later calls — otherwise a
+#: burst of blocked attempts soft-DoSes the tool.
+EXECUTED_DECISIONS = frozenset({"allowed", "error"})
+
 
 @dataclass
 class AuditRecord:
@@ -71,22 +86,22 @@ class AuditLog:
 
     # ------------------------------------------------------------ queries
 
-    #: Decisions that mean the wrapped tool actually ran. ``error`` counts:
-    #: the call executed and raised, so it consumed budget like any other.
-    _EXECUTED = frozenset({"allowed", "error"})
-
     def calls_for(self, tool: str, *, executed_only: bool = False) -> int:
-        return sum(
-            1 for r in self.records
-            if r.tool == tool and (not executed_only or r.decision in self._EXECUTED)
-        )
+        """Count call *attempts* for a tool (terminal records), or only calls
+        that actually executed when ``executed_only`` is set. Non-terminal
+        records ("flagged") never count: a tripwire flag is written in
+        addition to the call's terminal record and must not double-count."""
+        wanted = EXECUTED_DECISIONS if executed_only else TERMINAL_DECISIONS
+        return sum(1 for r in self.records
+                   if r.tool == tool and r.decision in wanted)
 
     def total_calls(self) -> int:
-        return len(self.records)
+        """Total call attempts this session (terminal records only)."""
+        return sum(1 for r in self.records if r.decision in TERMINAL_DECISIONS)
 
     def executed_calls(self) -> int:
         """Number of calls this session that actually reached the tool."""
-        return sum(1 for r in self.records if r.decision in self._EXECUTED)
+        return sum(1 for r in self.records if r.decision in EXECUTED_DECISIONS)
 
     def recent(self, n: int) -> list[AuditRecord]:
         return self.records[-n:]
@@ -116,7 +131,11 @@ class AuditLog:
             if not prior_steps:
                 return tw
 
-            window = self.recent(max(tw.window - 1, len(prior_steps)))
+            # Sequence matching runs over terminal records only: a call whose
+            # tripwire flag wrote an extra "flagged" record must count as ONE
+            # step of a sequence, not two.
+            terminal = [r for r in self.records if r.decision in TERMINAL_DECISIONS]
+            window = terminal[-max(tw.window - 1, len(prior_steps)):]
             if self._is_subsequence(prior_steps, window):
                 return tw
         return None
