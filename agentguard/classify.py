@@ -145,6 +145,18 @@ def strip_invisibles(blob: str, *, replacement: str = "") -> str:
     )
 
 
+_STATEMENT_SPLIT = re.compile(r";")
+
+
+def _split_statements(text: str) -> list[str]:
+    """Split a blob into candidate SQL statements on ``;``. Stacked queries
+    (``UPDATE users SET admin=1; SELECT 1 WHERE true``) otherwise let a WHERE
+    in a *later* statement satisfy the no-WHERE negative-lookahead guarding an
+    *earlier*, unbounded one. Matching each fragment on its own closes that.
+    Fragments shorter than a keyword are dropped as noise."""
+    return [frag.strip() for frag in _STATEMENT_SPLIT.split(text) if frag.strip()]
+
+
 def match_surfaces(blob: str) -> tuple[str, ...]:
     """Every string a pattern must be tested against. Each surface only ever
     *adds* detection: an attacker cannot evade by triggering one transform,
@@ -156,10 +168,12 @@ def match_surfaces(blob: str) -> tuple[str, ...]:
     - invisibles removed (intra-word unicode split evasion)
     - invisibles -> space (inter-word unicode split evasion)
     - comment-strip layered on each invisible surface
+    - each of the above split into individual ``;``-delimited statements, so a
+      WHERE in one statement can't vouch for a destructive sibling statement
     """
     stripped = strip_invisibles(blob, replacement="")
     spaced = strip_invisibles(blob, replacement=" ")
-    surfaces = {
+    base = {
         blob,
         normalize_for_matching(blob),
         stripped,
@@ -167,6 +181,10 @@ def match_surfaces(blob: str) -> tuple[str, ...]:
         spaced,
         normalize_for_matching(spaced),
     }
+    surfaces = set(base)
+    for surface in base:
+        if ";" in surface:
+            surfaces.update(_split_statements(surface))
     return tuple(surfaces)
 
 
