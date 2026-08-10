@@ -211,8 +211,17 @@ def classify_action(tool_name: str, args: tuple = (), kwargs: dict | None = None
     """Classify a tool call. Conservative: any irreversible signature wins."""
     kwargs = kwargs or {}
     blob = serialize_args(args, kwargs)
-    surfaces = match_surfaces(blob)
+    return classify_surfaces(tool_name, match_surfaces(blob))
 
+
+def classify_surfaces(tool_name: str, surfaces: tuple[str, ...]) -> ActionClass:
+    """Classify from precomputed matching surfaces.
+
+    The Guard computes surfaces once per call (for its blocklist) and passes
+    the same tuple here, so the two enforcement paths can never disagree about
+    what text they matched — and the (now nontrivial) surface expansion runs
+    once, not twice.
+    """
     hits: list[tuple[bool, BlastRadius, str]] = []
     for table in (_SQL_SIGNATURES, _SHELL_SIGNATURES, _GENERIC_SIGNATURES):
         for pattern, reversible, radius, reason in table:

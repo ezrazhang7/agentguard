@@ -71,14 +71,22 @@ class AuditLog:
 
     # ------------------------------------------------------------ queries
 
+    #: Decisions that mean the wrapped tool actually ran. ``error`` counts:
+    #: the call executed and raised, so it consumed budget like any other.
+    _EXECUTED = frozenset({"allowed", "error"})
+
     def calls_for(self, tool: str, *, executed_only: bool = False) -> int:
         return sum(
             1 for r in self.records
-            if r.tool == tool and (r.decision == "allowed" or not executed_only)
+            if r.tool == tool and (not executed_only or r.decision in self._EXECUTED)
         )
 
     def total_calls(self) -> int:
         return len(self.records)
+
+    def executed_calls(self) -> int:
+        """Number of calls this session that actually reached the tool."""
+        return sum(1 for r in self.records if r.decision in self._EXECUTED)
 
     def recent(self, n: int) -> list[AuditRecord]:
         return self.records[-n:]

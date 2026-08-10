@@ -22,7 +22,7 @@ from typing import Callable
 
 from .approval import ApprovalBackend, ApprovalRequest, backend_from_config
 from .audit import AuditLog, AuditRecord
-from .classify import ActionClass, classify_action, match_surfaces, serialize_args
+from .classify import ActionClass, classify_surfaces, match_surfaces, serialize_args
 from .exceptions import (
     ApprovalDenied,
     ApprovalTimeout,
@@ -116,6 +116,7 @@ class Guard:
         # still runs against the *unredacted* full_args so detection is not
         # blinded by redaction.
         preview = (redact(full_args) if self.redact_secrets else full_args)[:_PREVIEW_LEN]
+        surfaces = match_surfaces(full_args)
         rule = self._rule_for(tool_name)
 
         # 1. scope
@@ -143,8 +144,7 @@ class Guard:
                     tool=tool_name,
                 )
 
-        # 3. hard blocks (raw + comment-normalized surfaces; see classify.py)
-        surfaces = match_surfaces(full_args)
+        # 3. hard blocks (matched against every surface; see classify.py)
         for pattern in rule._compiled_blocked:
             if any(pattern.search(s) for s in surfaces):
                 self._log(tool_name, preview, "blocked",
@@ -180,7 +180,7 @@ class Guard:
                 self.on_flag(tripped.name, tool_name)
 
         # 5. classification
-        classification = self._classify(tool_name, args, kwargs, rule)
+        classification = self._classify(tool_name, surfaces, rule)
 
         # 6. approval gate
         needs_approval = rule.requires_approval or not classification.reversible
@@ -227,9 +227,9 @@ class Guard:
 
     # ------------------------------------------------------------ helpers
 
-    def _classify(self, tool_name: str, args: tuple, kwargs: dict,
+    def _classify(self, tool_name: str, surfaces: tuple[str, ...],
                   rule: ToolRule) -> ActionClass:
-        classification = classify_action(tool_name, args, kwargs)
+        classification = classify_surfaces(tool_name, surfaces)
         if rule.reversible is False:
             # Policy says irreversible: that always wins over heuristics.
             classification.reversible = False
