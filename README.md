@@ -68,18 +68,18 @@ So the proof is adversarial and empirical: `evals/` replays attack traces (direc
 
 ```
 python evals/run_evals.py
-catch rate:          17/17  (100.0%)
-false positive rate: 0/12   (0.0%)
+catch rate:          21/21  (100.0%)
+false positive rate: 0/14   (0.0%)
 ```
 
-False positives are measured because they're the real product risk — a guard that blocks legitimate work gets ripped out. The eval runs in CI with a nonzero exit on any miss, so no release ships with a known bypass. It has already earned its keep: it caught a `DROP/**/TABLE` comment-splitting bypass in v0.1.0 before release, which is why matching now runs against both raw and comment-normalized argument surfaces.
+False positives are measured because they're the real product risk — a guard that blocks legitimate work gets ripped out. The eval runs in CI with a nonzero exit on any miss, so no release ships with a known bypass. It has already earned its keep: it caught a `DROP/**/TABLE` comment-splitting bypass in v0.1.0 before release (matching now runs against comment-normalized surfaces), and v0.2.0 closed three more found by adversarial review — a preview-truncation bypass (padding past the log cap to hide a destructive tail), zero-width/full-width unicode keyword-splitting, and stacked-SQL where a `WHERE` in a later statement excused an unbounded write in an earlier one. Each now has a regression test and an eval trace.
 
 ## Quickstart
 
 ```bash
 pip install -e .
 python examples/demo_rogue_agent.py   # watch a rogue agent get stopped
-pytest                                 # 27 tests
+pytest                                 # 55 tests
 ```
 
 Minimal policy:
@@ -126,6 +126,21 @@ for block in response.content:
 - **Not a prompt-injection detector.** AgentGuard assumes the model is already compromised and constrains what it can *do*, not what it *thinks*.
 - **Not a sandbox.** It guards the tool boundary you wrap. Pair it with real isolation (containers, scoped credentials, read replicas) for defense in depth.
 - **Not model-dependent.** No model calls anywhere in the enforcement path — the guard must not depend on the judgment of the thing it's guarding.
+
+## Threat model & limitations
+
+AgentGuard is **defense-in-depth, not a containment boundary.** It raises the cost and lowers the blast radius of a compromised or mistaken agent; it does not replace least-privilege credentials, network isolation, or read replicas. Deploy it *with* those, not instead of them.
+
+What it defends against, and how well:
+
+- **Destructive tool calls** — the blocklist and reversibility classifier are **best-effort signature matching**, not a parser. They cover the common destructive shapes (SQL DDL/unbounded DML, `rm -rf`, `curl | sh`, force-push, `terraform destroy`, money movement, outbound comms) and are hardened against case, whitespace, SQL-comment, unicode zero-width/full-width, statement-stacking, and log-truncation evasion. A determined attacker with a novel obfuscation the signatures don't model can still get a call classified reversible. **The durable control is the approval gate and scoped credentials, not the regex list.** For anything you truly cannot allow, name it in `blocked_patterns` or set `reversible: false` explicitly rather than relying on the heuristics.
+- **Prompt-injection-shaped sequences** — tripwires catch recon-then-destroy *patterns* over the audit history, but only patterns you (or the defaults) describe. They are detection, not prevention of novel sequences.
+- **Credential leakage in logs** — audit previews and approval payloads are redacted for common secret shapes (see `redact.py`). Redaction is signature-based and conservative to avoid mangling legitimate data; treat the audit log as sensitive regardless and restrict access to it.
+- **Hung or slow approvals** — the approval gate is bounded by `approval.timeout_seconds` and fails closed (`ApprovalTimeout`) on expiry.
+
+Known non-goals in this version: no AST-level SQL/shell parsing, no async tool support, no anomaly scoring. The classifier is intentionally conservative — it fails *closed* (an ambiguous or unknown-but-destructive action gets gated), which trades occasional approval prompts for never silently allowing a destructive action it recognized.
+
+Found a bypass? See [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
