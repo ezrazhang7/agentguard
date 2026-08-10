@@ -28,7 +28,7 @@ from .guard import Guard
 from .policy import Policy, ToolRule, Tripwire
 from .redact import redact
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "Guard",
