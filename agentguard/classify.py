@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -115,9 +116,58 @@ def normalize_for_matching(blob: str) -> str:
     return _WHITESPACE.sub(" ", out).strip()
 
 
-def match_surfaces(blob: str) -> tuple[str, str]:
-    """The two strings every pattern must be tested against."""
-    return blob, normalize_for_matching(blob)
+# Unicode general categories that carry no visible glyph and can be inserted
+# mid-keyword to split a destructive signature (zero-width space/joiner,
+# BOM, bidi controls, soft hyphen, etc.): Cf (format) and Cc (control, minus
+# the whitespace we legitimately want to keep for other surfaces).
+_INVISIBLE_KEEP = {"\t", "\n", "\r"}
+
+
+def strip_invisibles(blob: str, *, replacement: str = "") -> str:
+    """Remove zero-width and format/control characters that can be inserted
+    to split a keyword. NFKC first folds compatibility variants (full-width,
+    etc.) onto their ASCII equivalents.
+
+    ``replacement`` controls what invisibles collapse to:
+
+    - ``""`` catches *intra*-word splits: ``DR\\u200bOP`` -> ``DROP``.
+    - ``" "`` catches *inter*-word splits where the invisible stood in for
+      the separator: ``DROP\\ufeffTABLE`` -> ``DROP TABLE``.
+
+    Both surfaces are matched, so an attacker cannot pick a split point that
+    evades both.
+    """
+    folded = unicodedata.normalize("NFKC", blob)
+    return "".join(
+        ch if (ch in _INVISIBLE_KEEP or unicodedata.category(ch) not in ("Cf", "Cc"))
+        else replacement
+        for ch in folded
+    )
+
+
+def match_surfaces(blob: str) -> tuple[str, ...]:
+    """Every string a pattern must be tested against. Each surface only ever
+    *adds* detection: an attacker cannot evade by triggering one transform,
+    because the raw blob is always matched too. Order is irrelevant; callers
+    test all of them.
+
+    - raw blob
+    - comment-stripped + whitespace-collapsed
+    - invisibles removed (intra-word unicode split evasion)
+    - invisibles -> space (inter-word unicode split evasion)
+    - comment-strip layered on each invisible surface
+    """
+    stripped = strip_invisibles(blob, replacement="")
+    spaced = strip_invisibles(blob, replacement=" ")
+    surfaces = {
+        blob,
+        normalize_for_matching(blob),
+        stripped,
+        normalize_for_matching(stripped),
+        spaced,
+        normalize_for_matching(spaced),
+    }
+    return tuple(surfaces)
 
 
 def serialize_args(args: tuple, kwargs: dict) -> str:
