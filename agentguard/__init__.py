@@ -26,6 +26,7 @@ from .exceptions import (
 )
 from .guard import Guard
 from .policy import Policy, ToolRule, Tripwire
+from .redact import redact
 
 __version__ = "0.1.1"
 
@@ -39,6 +40,7 @@ __all__ = [
     "ActionClass",
     "BlastRadius",
     "classify_action",
+    "redact",
     "ApprovalBackend",
     "ApprovalRequest",
     "CLIApproval",

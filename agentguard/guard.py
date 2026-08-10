@@ -29,6 +29,7 @@ from .exceptions import (
     ToolBlocked,
 )
 from .policy import Policy, ToolRule
+from .redact import redact
 
 _PREVIEW_LEN = 800
 
@@ -41,7 +42,9 @@ class Guard:
         approval_backend: ApprovalBackend | None = None,
         audit_path: str | None = None,
         on_flag: Callable[[str, str], None] | None = None,
+        redact_secrets: bool = True,
     ):
+        self.redact_secrets = redact_secrets
         self.policy = policy or Policy()
         self.audit = AuditLog(path=audit_path)
         self.approval_backend = approval_backend or backend_from_config(
@@ -106,7 +109,11 @@ class Guard:
         # attacker pad past _PREVIEW_LEN and hide a destructive tail
         # (e.g. 900 chars of padding + "; DROP TABLE users").
         full_args = serialize_args(args, kwargs)
-        preview = full_args[:_PREVIEW_LEN]
+        # The preview is what gets logged to the audit trail and shown to an
+        # approval backend (webhook, CLI). Redact secrets from it. Matching
+        # still runs against the *unredacted* full_args so detection is not
+        # blinded by redaction.
+        preview = (redact(full_args) if self.redact_secrets else full_args)[:_PREVIEW_LEN]
         rule = self._rule_for(tool_name)
 
         # 1. scope
@@ -198,11 +205,15 @@ class Guard:
                       classification=classification,
                       duration_ms=(time.time() - start) * 1000)
             raise
+        result_preview = None
+        if result is not None:
+            rp = str(result)
+            result_preview = (redact(rp) if self.redact_secrets else rp)[:200]
         self._log(
             tool_name, preview, "allowed", "",
             classification=classification,
             duration_ms=(time.time() - start) * 1000,
-            result_preview=str(result)[:200] if result is not None else None,
+            result_preview=result_preview,
         )
         return result
 
