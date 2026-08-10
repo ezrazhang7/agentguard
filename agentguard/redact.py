@@ -30,10 +30,10 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     # authorization/auth label is consumed here so it can't re-trigger.
     (
         re.compile(
-            r"(?i)\b(?:authorization\s*[=:]\s*|auth\s*[=:]\s*)?"
-            r"Bearer\s+[A-Za-z0-9._\-]{4,}"
+            r"(?i)\b((?:authorization\s*[=:]\s*|auth\s*[=:]\s*)?Bearer)\s+"
+            r"[A-Za-z0-9._\-]{4,}"
         ),
-        lambda m: f"Bearer {_PLACEHOLDER}",
+        lambda m: f"{m.group(1)} {_PLACEHOLDER}",
     ),
     # key=value / key: value where the key names a secret. Captures the key so
     # we can re-emit it, redacts the value up to a delimiter.
@@ -43,7 +43,7 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
             r"access[_-]?key|secret[_-]?key|auth|authorization|"
             r"client[_-]?secret|private[_-]?key|session)\b"
             r"(\s*[=:]\s*|\s+)"
-            r"([^\s,;&\"']+)"
+            r"(?!bearer\b)([^\s,;&\"']+)"
         ),
         lambda m: f"{m.group(1)}{m.group(2)}{_PLACEHOLDER}",
     ),
